@@ -48,11 +48,15 @@
 
   // first run: load the starter catalogue
   const seeded = (async () => {
-    if (Object.keys(store).some((k) => k.startsWith("items/"))) return;
     try {
       const items = await (await fetch("catalog.json", { cache: "no-cache" })).json();
       const t = Date.now();
-      for (const { id, ...r } of items) store["items/" + id] = { cost: 0, sku: "", aliases: [], kind: "stock", ...r, createdAt: t, updatedAt: t };
+      if (!Object.keys(store).some((k) => k.startsWith("items/"))) {
+        for (const { id, ...r } of items) store["items/" + id] = { cost: 0, sku: "", aliases: [], kind: "stock", ...r, createdAt: t, updatedAt: t };
+      } else {
+        // تحديث: أضف الإنتاجية للأصناف القديمة اللي ما فيها
+        for (const it of items) { const d = store["items/" + it.id]; if (d && !d.portion && it.portion) store["items/" + it.id] = { ...d, portion: it.portion }; }
+      }
       persist(); fire();
     } catch (e) { console.error("seed", e); }
   })();

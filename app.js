@@ -22,7 +22,7 @@ const money = (n) => fmt(Math.round((Number(n) || 0) * 100) / 100) + " ر.س";
 const now = () => Date.now();
 const uidGen = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const norm = (s) => String(s || "").toLowerCase().replace(/[ً-ْ]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-const when = (t) => { const d = new Date(t); return d.toLocaleDateString("ar-SA-u-nu-latn", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString("ar-SA-u-nu-latn", { hour: "numeric", minute: "2-digit" }); };
+const when = (t) => { const d = new Date(t); return d.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) + " " + d.toLocaleTimeString("ar-SA-u-nu-latn", { hour: "numeric", minute: "2-digit" }); };
 function toast(msg) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
 const itemsOf = (wh) => [...S.items.values()].filter((i) => wh === "all" || i.wh === wh);
 
@@ -35,6 +35,30 @@ function status(i) {
   return ["ممتاز", "ok", 3];
 }
 const need = (i) => Math.max(0, (+i.par || 0) - (+i.qty || 0));
+const SERVES = ["كوب","فنجال","طبق","رول","حصة","سلطة","قطعة","شريحة","عبوة","طلب","تحضير"];
+const baseOf = (u) => u === "كغ" ? 1000 : u === "لتر" ? 1000 : null;
+function yld(i) { const p = i.portion; if (!p || !(+p.per > 0) || i.kind === "asset") return null; const pack = +p.pack || baseOf(i.unit) || 1; return Math.floor(((+i.qty || 0) * pack) / +p.per); }
+const perTxt = (i) => i.portion?.per ? `${fmt(i.portion.per)} ${i.portion.of} لكل ${i.portion.label}` : "";
+const ALTCATS = new Set(["بن ومحاصيل","حليب ومشتقات","سيرب وصوصات","حلويات ومخبوزات","مياه وعصائر","أسماك وبحريات","لحوم ودواجن","مشروبات","تحضيرات","بودرات وشاي"]);
+function catYield(cat, arr) {
+  const ys = arr.map((i) => [i, yld(i)]).filter(([, y]) => y != null); if (!ys.length) return "";
+  if (ALTCATS.has(cat)) { const m = {}; for (const [i, y] of ys) m[i.portion.label] = (m[i.portion.label] || 0) + y; return "يكفي " + Object.entries(m).map(([l, v]) => `≈ ${fmt(v)} ${l}`).join(" · "); }
+  const [i, y] = ys.sort((a, b) => a[1] - b[1])[0];
+  return `أول ما يخلص: ${i.name} بعد ≈ ${fmt(y)} ${i.portion.label}`;
+}
+function catRow(c, arr) { const cy = catYield(c, itemsOf(S.wh).filter((x) => x.cat === c)); return `<tr class="cat"><td colspan="7">${esc(c)} · ${arr.length}${cy ? ` <span style="font-weight:500;color:var(--ink)">· ${esc(cy)}</span>` : ""}</td></tr>`; }
+const dtLocal = (t) => { const d = new Date(t || Date.now()); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const dtParse = (v) => { const t = new Date(v).getTime(); return Number.isFinite(t) ? t : Date.now(); };
+function recvFields(id, m) {
+  return `<label class="f"><span>المورد / التاجر</span><input class="inp" id="${id}sup" value="${esc(m.supplier || "")}" placeholder="اسم المورد" autocomplete="off" list="${id}sups"><datalist id="${id}sups">${[...new Set(S.moves.map((x) => x.supplier).filter(Boolean))].slice(0, 30).map((x) => `<option value="${esc(x)}">`).join("")}</datalist></label>
+  <label class="f"><span>رقم الفاتورة</span><input class="inp" id="${id}no" dir="ltr" value="${esc(m.number || "")}"></label>
+  <label class="f"><span>تاريخ ووقت الإدخال</span><input class="inp" id="${id}dt" type="datetime-local" value="${dtLocal(m.at)}"></label>`;
+}
+function bindRecv(id, m, root = document) {
+  $(`#${id}sup`, root).oninput = (e) => m.supplier = e.target.value;
+  $(`#${id}no`, root).oninput = (e) => m.number = e.target.value;
+  $(`#${id}dt`, root).oninput = (e) => m.at = dtParse(e.target.value);
+}
 const colorOf = (k) => ({ ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", mid: "var(--blue)" }[k]);
 function lvl(i) {
   const par = Math.max(+i.par || 0, +i.qty || 0, 0.0001), [, k] = status(i);
@@ -80,7 +104,7 @@ async function patchItem(id, patch) {
   await writeItem(id, { ...rest, ...patch, updatedAt: now() });
 }
 async function logMove(m) {
-  const doc = { ...m, by: S.uid || "", at: now() };
+  const doc = { ...m, by: S.uid || "", at: m.at || now(), addedAt: now() };
   try { const r = await S.db.collection("moves").add(doc); if (!S.moves.some((m) => m.id === r.id)) S.moves.unshift({ ...doc, id: r.id }); } catch (e) { console.error(e); }
 }
 // apply a stock change to one item and log it
@@ -89,13 +113,14 @@ async function move(itemId, type, delta, extra = {}) {
   const before = +it.qty || 0, after = Math.max(0, Math.round((before + delta) * 1000) / 1000);
   const patch = { qty: after };
   if (extra.cost && type === "receive") patch.cost = +extra.cost;
+  if (type === "receive") { patch.lastReceivedAt = extra.at || now(); if (extra.supplier) patch.lastSupplier = extra.supplier; }
   await patchItem(itemId, patch);
-  await logMove({ item: itemId, name: it.name, wh: it.wh, unit: it.unit, type, qty: Math.round((after - before) * 1000) / 1000, before, after, note: extra.note || "", ref: extra.ref || "", cost: +extra.cost || 0 });
+  await logMove({ item: itemId, name: it.name, wh: it.wh, unit: it.unit, type, qty: Math.round((after - before) * 1000) / 1000, before, after, note: extra.note || "", ref: extra.ref || "", cost: +extra.cost || 0, supplier: extra.supplier || "", at: extra.at || now() });
 }
 async function newItem(fields) {
   const wh = fields.wh;
   const id = uidGen(WH[wh].p);
-  const data = { wh, cat: fields.cat || "أصناف جديدة", name: fields.name, en: fields.en || "", unit: fields.unit || "حبة", min: +fields.min || 0, par: +fields.par || 0, qty: 0, cost: +fields.cost || 0, kind: fields.kind || "stock", sku: fields.sku || "", aliases: fields.aliases || [], foodicsId: fields.foodicsId || "", createdAt: now(), updatedAt: now() };
+  const data = { wh, cat: fields.cat || "أصناف جديدة", name: fields.name, en: fields.en || "", unit: fields.unit || "حبة", min: +fields.min || 0, par: +fields.par || 0, qty: 0, cost: +fields.cost || 0, kind: fields.kind || "stock", sku: fields.sku || "", aliases: fields.aliases || [], foodicsId: fields.foodicsId || "", portion: fields.portion || null, createdAt: now(), updatedAt: now() };
   await writeItem(id, data);
   return id;
 }
@@ -143,7 +168,7 @@ function installHint() {
 }
 function mvRow(m) {
   const [t, sign] = MT[m.type] || [m.type, 0]; const d = +m.qty || 0;
-  return `<div class="mv"><span class="d" style="color:${d > 0 ? "var(--ok)" : d < 0 ? "var(--bad)" : "var(--mute)"}">${d > 0 ? "+" : ""}${fmt(d)}</span><div style="flex:1"><b>${esc(m.name)}</b> <span class="muted">${esc(m.unit || "")}</span> ${wtag(m.wh)}<div class="muted" style="font-size:13px">${esc(t)}${m.note ? " · " + esc(m.note) : ""}${m.ref ? " · " + esc(m.ref) : ""}</div></div><span class="muted" style="font-size:12.5px;white-space:nowrap">${when(m.at)}</span></div>`;
+  return `<div class="mv"><span class="d" style="color:${d > 0 ? "var(--ok)" : d < 0 ? "var(--bad)" : "var(--mute)"}">${d > 0 ? "+" : ""}${fmt(d)}</span><div style="flex:1"><b>${esc(m.name)}</b> <span class="muted">${esc(m.unit || "")}</span> ${wtag(m.wh)}<div class="muted" style="font-size:13px">${esc(t)}${m.supplier ? " · <b>" + esc(m.supplier) + "</b>" : ""}${m.ref ? " · " + esc(m.ref) : ""}${m.note ? " · " + esc(m.note) : ""}${m.addedAt && Math.abs(m.addedAt - m.at) > 3600000 ? " · أُدخل " + when(m.addedAt) : ""}</div></div><span class="muted" style="font-size:12.5px;white-space:nowrap">${when(m.at)}</span></div>`;
 }
 
 // ---------- items ----------
@@ -167,8 +192,8 @@ function vItems(v) {
     <select class="inp" id="cat" style="flex:1;min-width:150px"><option value="all">كل الفئات</option>${cats.map((c) => `<option ${c === S.cat ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
     <select class="inp" id="st" style="flex:1;min-width:140px">${[["all","كل الحالات"],["low","يحتاج طلب"],["bad","نافد"],["warn","تحت الحد"],["mid","مقبول"],["ok","ممتاز"],["asset","المعدات"]].map(([k, t]) => `<option value="${k}" ${S.st === k ? "selected" : ""}>${t}</option>`).join("")}</select>
   </div>
-  ${list.length ? `<table class="tbl stack"><thead><tr><th>الصنف</th>${S.wh === "all" ? "<th>المستودع</th>" : ""}<th>الموجود / المستوى</th><th class="num">الحد الأدنى</th><th class="num">يحتاج</th><th>الحالة</th></tr></thead><tbody>
-    ${Object.entries(byCat).map(([c, arr]) => `<tr class="cat"><td colspan="6">${esc(c)} · ${arr.length}</td></tr>` + arr.map((i) => { const [t, k] = status(i), n = need(i); return `<tr class="click" data-item="${esc(i.id)}"><td class="iname"><b>${esc(i.name)}</b><small>${esc(i.en)}</small></td>${S.wh === "all" ? `<td>${wtag(i.wh)}</td>` : ""}<td>${lvl(i)}</td><td class="num">${fmt(i.min)} ${esc(i.unit)}</td><td class="num">${n ? `<span class="need">${fmt(n)} ${esc(i.unit)}</span>` : `<span class="muted">—</span>`}</td><td><span class="tag t-${k}">${t}</span></td></tr>`; }).join("")).join("")}
+  ${list.length ? `<table class="tbl stack"><thead><tr><th>الصنف</th>${S.wh === "all" ? "<th>المستودع</th>" : ""}<th>الموجود / المستوى</th><th class="num">الحد الأدنى</th><th class="num">يحتاج</th><th>يكفي</th><th>الحالة</th></tr></thead><tbody>
+    ${Object.entries(byCat).map(([c, arr]) => catRow(c, arr) + arr.map((i) => { const [t, k] = status(i), n = need(i); return `<tr class="click" data-item="${esc(i.id)}"><td class="iname"><b>${esc(i.name)}</b><small>${esc(i.en)}</small></td>${S.wh === "all" ? `<td>${wtag(i.wh)}</td>` : ""}<td>${lvl(i)}</td><td class="num">${fmt(i.min)} ${esc(i.unit)}</td><td class="num">${n ? `<span class="need">${fmt(n)} ${esc(i.unit)}</span>` : `<span class="muted">—</span>`}</td><td>${yld(i) == null ? `<span class="muted">—</span>` : `<b style="white-space:nowrap">≈ ${fmt(yld(i))} ${esc(i.portion.label)}</b><small class="muted" style="display:block;font-size:12px">${esc(perTxt(i))}</small>`}</td><td><span class="tag t-${k}">${t}</span></td></tr>`; }).join("")).join("")}
   </tbody></table>` : `<div class="empty">ما فيه أصناف تطابق البحث.</div>`}`;
   $("#q").oninput = (e) => { S.q = e.target.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const p = e.target.selectionStart; render(); const n = $("#q"); n.focus(); n.setSelectionRange(p, p); }, 220); };
   $("#cat").onchange = (e) => { S.cat = e.target.value; render(); };
@@ -207,6 +232,14 @@ function itemForm(pre = {}, onSaved) {
       <label class="f"><span>تكلفة الوحدة (ر.س)</span><input class="inp" name="cost" type="number" step="any" min="0" value="${esc(f.cost || "")}"></label>
       <label class="f"><span>كود الصنف (SKU فودكس)</span><input class="inp" name="sku" dir="ltr" value="${esc(f.sku)}"></label>
     </div>
+    <fieldset style="border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:10px"><legend style="padding:0 6px;font-weight:600">كم يكفي؟ (الإنتاجية)</legend>
+      <div class="fgrid">
+        <label class="f"><span>الحصة</span><select class="inp" name="plabel"><option value="">بدون</option>${[...new Set([f.portion?.label, ...SERVES].filter(Boolean))].map((x) => `<option ${x === f.portion?.label ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+        <label class="f"><span>الكمية لكل حصة</span><div class="row" style="flex-wrap:nowrap"><input class="inp" name="pper" type="number" step="any" min="0" value="${esc(f.portion?.per ?? "")}" placeholder="مثال: 20"><select class="inp" name="pof" style="max-width:90px">${["غ","مل","حبة"].map((x) => `<option ${x === f.portion?.of ? "selected" : ""}>${x}</option>`).join("")}</select></div></label>
+        <label class="f" style="grid-column:1/-1"><span>محتوى الوحدة الواحدة من الصنف (بنفس وحدة الحصة)</span><input class="inp" name="ppack" type="number" step="any" min="0" value="${esc(f.portion?.pack ?? "")}" placeholder="الكيلو 1000 غ · قارورة السيرب 750 مل · كرتون الأكواب 1000 حبة"></label>
+      </div>
+      <span class="muted" style="font-size:13px">مثال: بن الإسبريسو 20 غ لكل كوب، وV60 21 غ لكل كوب، والسيرب 20 مل لكل كوب.</span>
+    </fieldset>
     <div class="row"><button class="btn pri" type="submit">حفظ</button>${it ? `<span class="sp"></span><button class="btn ghost" type="button" id="delItem" style="color:var(--bad)">حذف الصنف</button>` : ""}</div>
   </form>`);
   const form = $("#itf", p);
@@ -214,9 +247,10 @@ function itemForm(pre = {}, onSaved) {
   form.cat.onchange = () => { if (form.cat.value === "__new") { const n = document.createElement("input"); n.className = "inp"; n.name = "cat"; n.placeholder = "اسم الفئة الجديدة"; form.cat.replaceWith(n); n.focus(); } };
   form.onsubmit = guard(async (e) => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(form));
+    const portion = d.plabel && +d.pper > 0 ? { label: d.plabel, per: +d.pper, of: d.pof, pack: +d.ppack || baseOf(d.unit) || 1 } : null;
     if (!d.name.trim()) return;
-    if (it) { await patchItem(it.id, { name: d.name.trim(), en: d.en.trim(), wh: d.wh, cat: d.cat || it.cat, unit: d.unit, kind: d.kind, min: +d.min || 0, par: +d.par || 0, cost: +d.cost || 0, sku: d.sku.trim() }); toast("تم حفظ الصنف"); closeDlg(); render(); onSaved?.(it.id); return; }
-    const id = await newItem({ ...d, name: d.name.trim(), aliases: pre.aliases || [] });
+    if (it) { await patchItem(it.id, { name: d.name.trim(), en: d.en.trim(), wh: d.wh, cat: d.cat || it.cat, unit: d.unit, kind: d.kind, min: +d.min || 0, par: +d.par || 0, cost: +d.cost || 0, sku: d.sku.trim(), portion }); toast("تم حفظ الصنف"); closeDlg(); render(); onSaved?.(it.id); return; }
+    const id = await newItem({ ...d, name: d.name.trim(), aliases: pre.aliases || [], portion });
     if (+d.qty > 0) await move(id, "adjust", +d.qty, { note: "رصيد افتتاحي" });
     toast("تمت إضافة الصنف"); closeDlg(); render(); onSaved?.(id);
   });
@@ -232,7 +266,9 @@ function itemPanel(id) {
     <div class="row">${wtag(i.wh)}<span class="tag t-mid">${esc(i.cat)}</span><span class="tag t-${k}">${t}</span>${i.sku ? `<span class="tag t-mid" dir="ltr">${esc(i.sku)}</span>` : ""}</div>
     ${lvl(i)}
     <div class="stats"><div class="stat"><b>${fmt(i.qty)}</b><span>موجود (${esc(i.unit)})</span></div><div class="stat"><b>${fmt(i.min)}</b><span>الحد الأدنى</span></div><div class="stat ${need(i) ? "warn" : ""}"><b>${fmt(need(i))}</b><span>يحتاج للمستوى ${fmt(i.par)}</span></div></div>
+    ${yld(i) != null ? `<div class="note">الموجود يكفي <b>≈ ${fmt(yld(i))} ${esc(i.portion.label)}</b> · كل ${esc(i.portion.label)} يحتاج ${fmt(i.portion.per)} ${esc(i.portion.of)}${!baseOf(i.unit) && i.portion.pack ? ` · ${esc(i.unit)} الواحد = ${fmt(i.portion.pack)} ${esc(i.portion.of)}` : ""}</div>` : ""}
     ${i.cost ? `<div class="muted" style="font-size:14px">تكلفة الوحدة ${money(i.cost)} · قيمة الموجود ${money(i.cost * i.qty)}</div>` : ""}
+    ${i.lastReceivedAt ? `<div class="muted" style="font-size:14px">آخر استلام: ${i.lastSupplier ? esc(i.lastSupplier) + " · " : ""}${when(i.lastReceivedAt)}</div>` : ""}
   </div>
   <div class="qa">${[["receive","+ استلام"],["issue","− صرف"],["waste","هدر"],["transfer","تحويل"]].map(([a, l]) => `<button class="btn" data-act="${a}">${l}</button>`).join("")}</div>
   <form id="actf" style="display:none;margin-top:12px" class="card"></form>
@@ -246,14 +282,14 @@ function actForm(id, act, p) {
   const i = S.items.get(id), f = $("#actf", p); f.style.display = "grid"; f.style.gap = "10px";
   const lab = { receive: "الكمية المستلمة", issue: "الكمية المصروفة", waste: "كمية الهدر", transfer: "الكمية المحوّلة", adjust: "الكمية الصحيحة الموجودة الآن" }[act];
   f.innerHTML = `<label class="f"><span>${lab} (${esc(i.unit)})</span><input class="inp" name="qty" type="number" step="any" min="0" required autofocus></label>
-  ${act === "receive" ? `<label class="f"><span>تكلفة الوحدة (اختياري)</span><input class="inp" name="cost" type="number" step="any" min="0" value="${esc(i.cost || "")}"></label>` : ""}
+  ${act === "receive" ? `<label class="f"><span>تكلفة الوحدة (اختياري)</span><input class="inp" name="cost" type="number" step="any" min="0" value="${esc(i.cost || "")}"></label>${recvFields("ar", S.ameta = { supplier: i.lastSupplier || "", at: now() })}` : ""}
   ${act === "transfer" ? `<label class="f"><span>إلى</span><select class="inp" name="to">${WHK.filter((w) => w !== i.wh).map((w) => `<option value="${w}">${WH[w].name}</option>`).join("")}</select></label>` : ""}
   <label class="f"><span>ملاحظة</span><input class="inp" name="note" placeholder="${act === "waste" ? "مثال: انتهت صلاحيته" : "اختياري"}"></label>
   <button class="btn pri" type="submit">تأكيد</button>`;
-  f.qty.focus();
+  f.qty.focus(); if (act === "receive") bindRecv("ar", S.ameta, f);
   f.onsubmit = guard(async (e) => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(f)), q = +d.qty; if (!(q >= 0)) return;
-    if (act === "receive") await move(id, "receive", q, { cost: d.cost, note: d.note });
+    if (act === "receive") await move(id, "receive", q, { cost: d.cost, note: d.note, supplier: (S.ameta.supplier || "").trim(), ref: S.ameta.number ? "#" + S.ameta.number : "", at: S.ameta.at });
     else if (act === "issue" || act === "waste") await move(id, act, -q, { note: d.note });
     else if (act === "adjust") await move(id, "adjust", q - (+i.qty || 0), { note: d.note || "تصحيح يدوي" });
     else if (act === "transfer") {
@@ -323,7 +359,7 @@ function rPhoto(el) {
   el.innerHTML = `<div class="drop" id="drop">
     <b style="font-size:18px">صوّر الفاتورة أو اسحبها هنا</b>
     <span class="muted">صورة واضحة للفاتورة كاملة. لو الفاتورة أكثر من صفحة، أضف كل الصفحات.</span>
-    <div class="row" style="justify-content:center"><button class="btn pri" id="camBtn">📷 الكاميرا</button><label class="btn" style="cursor:pointer">اختيار صورة<input type="file" id="file" accept="image/*" capture="environment" multiple hidden></label></div>
+    <div class="row" style="justify-content:center"><button class="btn pri" id="camBtn">📷 الكاميرا</button><label class="btn" style="cursor:pointer">اختيار صورة<input type="file" id="file" accept="image/*" multiple hidden></label></div>
     ${imgs.length ? `<div class="thumbs">${imgs.map((b, k) => `<figure><img src="${URL.createObjectURL(b)}" alt="صفحة ${k + 1}"><button data-rm="${k}" aria-label="حذف">×</button></figure>`).join("")}</div>
     <button class="btn pri" id="readInv" ${S.sample ? "" : "disabled"}>اقرأ الفاتورة (${imgs.length} صفحة)</button>` : ""}
     ${S.sample ? "" : `<p class="muted" style="font-size:13px">قراءة الفواتير بالذكاء الاصطناعي ما تشتغل في هذا العرض. افتح التطبيق وأنت مسجل دخولك في Claude.</p>`}
@@ -352,8 +388,9 @@ async function openCam(onShot) {
       const sel = $("#camsel", p); if (devs.length > 1) { sel.style.display = ""; sel.innerHTML = devs.map((d, k) => `<option value="${esc(d.deviceId)}" ${d.deviceId === camStream.getVideoTracks()[0].getSettings().deviceId ? "selected" : ""}>${esc(d.label || "كاميرا " + (k + 1))}</option>`).join(""); sel.onchange = () => start(sel.value); }
       msg.textContent = "ثبّت الفاتورة قدام الكاميرا بإضاءة جيدة، وخلها تملا الشاشة.";
     } catch (e) {
-      msg.innerHTML = `الكاميرا ما اشتغلت هنا (المتصفح منعها). استخدم زر <b>اختيار صورة</b>، أو ثبّت التطبيق على الماك وافتحه من تطبيقاتك عشان تشتغل الكاميرا مباشرة.`;
+      msg.innerHTML = `الكاميرا ما اشتغلت داخل الصفحة. <label class="btn pri sm" style="cursor:pointer">افتح كاميرا الجهاز<input type="file" id="camfb" accept="image/*" capture="environment" hidden></label>`;
       $("#shot", p).disabled = true;
+      $("#camfb", p).onchange = (e) => { const f = e.target.files[0]; if (f) { closeDlg(); onShot(f); } };
     }
   };
   $("#shot", p).onclick = async () => {
@@ -406,8 +443,7 @@ function itemOptions(wh, sel) {
 function rReview(el) {
   const inv = S.inv, L = inv.lines, unk = L.filter((l) => !l.skip && !l.match).length;
   el.innerHTML = `<div class="card" style="margin-bottom:14px"><div class="fgrid">
-    <label class="f"><span>المورد</span><input class="inp" id="sup" value="${esc(inv.supplier)}"></label>
-    <label class="f"><span>رقم الفاتورة</span><input class="inp" id="invno" dir="ltr" value="${esc(inv.number)}"></label></div>
+    ${recvFields("iv", inv)}</div>
     <p class="muted" style="margin:10px 0 0;font-size:14px">${L.length} سطر · ${L.filter((l) => l.match).length} صنف معروف${unk ? ` · <b style="color:var(--warn)">${unk} يحتاج قرارك</b>` : ""}${inv.total ? ` · إجمالي الفاتورة ${money(inv.total)}` : ""}</p></div>
   <div style="display:grid;gap:10px">${L.map((l) => {
     const it = l.match && S.items.get(l.match);
@@ -433,25 +469,26 @@ function rReview(el) {
     const c = box.querySelector("[data-create]");
     if (c) c.onclick = () => itemForm({ ...l.sug, wh: l.wh, cat: l.sug.cat, aliases: [l.raw], cost: l.price || "", qty: "" }, (id) => { l.match = id; rReview(el); });
   });
-  $("#sup", el).oninput = (e) => inv.supplier = e.target.value;
-  $("#invno", el).oninput = (e) => inv.number = e.target.value;
+  if (!inv.at) inv.at = now();
+  bindRecv("iv", inv, el);
   $("#cancelInv", el).onclick = () => { S.inv = null; rPhoto(el); };
   $("#commit", el).onclick = guard(async () => {
     const b = $("#commit", el); b.disabled = true; b.innerHTML = `<span class="spin"></span> جاري الحفظ`;
-    const ref = [inv.supplier, inv.number && "#" + inv.number].filter(Boolean).join(" ");
+    const ref = inv.number ? "#" + inv.number : "", supplier = (inv.supplier || "").trim(), at = inv.at || now();
     let n = 0;
     for (const l of L) {
       if (l.skip || !l.match || !(l.qty > 0)) continue;
-      await move(l.match, "receive", l.qty, { cost: l.price || 0, ref, note: "فاتورة" });
+      await move(l.match, "receive", l.qty, { cost: l.price || 0, ref, supplier, at, note: "فاتورة" });
       if (l.learn) { const it = S.items.get(l.match); const al = [...new Set([...(it.aliases || []), l.raw])].slice(-12); await patchItem(l.match, { aliases: al }); }
       n++;
     }
-    try { await S.db.collection("invoices").add({ supplier: inv.supplier, number: inv.number, date: inv.date, total: inv.total, lines: L.filter((l) => !l.skip && l.match).map((l) => ({ item: l.match, qty: l.qty, price: l.price, raw: l.raw })), by: S.uid || "", at: now() }); } catch (e) { console.error(e); }
+    try { await S.db.collection("invoices").add({ supplier, number: inv.number, date: inv.date, receivedAt: at, total: inv.total, lines: L.filter((l) => !l.skip && l.match).map((l) => ({ item: l.match, qty: l.qty, price: l.price, raw: l.raw })), by: S.uid || "", at: now() }); } catch (e) { console.error(e); }
     S.inv = null; toast(`تم استلام ${n} صنف وتحديث المخزون`); go("moves");
   });
 }
 function rManual(el) {
   const M = S.manual, w = S.mwh || "qaf";
+  if (!S.mmeta) S.mmeta = { supplier: "", number: "", at: now() };
   el.innerHTML = `<div class="card" style="display:grid;gap:12px">
     <div class="chips">${WHK.map((x) => `<button class="chip" data-mwh="${x}" aria-pressed="${w === x}"><img src="${WH[x].logo}" alt="">${WH[x].name}</button>`).join("")}</div>
     <form id="mf" class="lg" style="align-items:end">
@@ -462,7 +499,8 @@ function rManual(el) {
     </form>
     <p class="muted" id="mmsg" style="margin:0;font-size:14px"></p></div>
   ${M.length ? `<table class="tbl" style="margin-top:14px"><thead><tr><th>الصنف</th><th>المستودع</th><th class="num">الكمية</th><th class="num">السعر</th><th></th></tr></thead><tbody>${M.map((r, k) => { const i = S.items.get(r.id); return `<tr><td>${esc(i?.name)}</td><td>${wtag(i?.wh)}</td><td class="num">${fmt(r.qty)} ${esc(i?.unit)}</td><td class="num">${r.price ? money(r.price) : "—"}</td><td><button class="btn ghost sm" data-mrm="${k}">حذف</button></td></tr>`; }).join("")}</tbody></table>
-   <div class="row" style="margin-top:12px"><input class="inp" id="mref" placeholder="المورد / رقم الفاتورة (اختياري)" style="max-width:320px"><button class="btn pri" id="mcommit">اعتماد ${M.length} صنف</button></div>` : ""}`;
+   <div class="card fgrid" style="margin-top:12px">${recvFields("mn", S.mmeta)}<div style="display:flex;align-items:end"><button class="btn pri" id="mcommit" style="width:100%">اعتماد ${M.length} صنف</button></div></div>` : ""}`;
+  if (M.length) bindRecv("mn", S.mmeta, el);
   el.querySelectorAll("[data-mwh]").forEach((b) => b.onclick = () => { S.mwh = b.dataset.mwh; rManual(el); });
   el.querySelectorAll("[data-mrm]").forEach((b) => b.onclick = () => { M.splice(+b.dataset.mrm, 1); rManual(el); });
   const f = $("#mf", el); f.it.focus();
@@ -473,7 +511,7 @@ function rManual(el) {
     M.push({ id: it.id, qty: +d.qty, price: +d.price || 0 }); rManual(el);
   };
   const c = $("#mcommit", el);
-  if (c) c.onclick = guard(async () => { c.disabled = true; const ref = $("#mref", el).value.trim(); for (const r of M) await move(r.id, "receive", r.qty, { cost: r.price, ref, note: "إدخال يدوي" }); toast(`تم استلام ${M.length} صنف`); S.manual = []; go("moves"); });
+  if (c) c.onclick = guard(async () => { c.disabled = true; const mm = S.mmeta, ref = mm.number ? "#" + mm.number : ""; for (const r of M) await move(r.id, "receive", r.qty, { cost: r.price, ref, supplier: (mm.supplier || "").trim(), at: mm.at || now(), note: "إدخال يدوي" }); toast(`تم استلام ${M.length} صنف`); S.manual = []; S.mmeta = null; go("moves"); });
 }
 
 // ===================== COUNT (الجرد) =====================

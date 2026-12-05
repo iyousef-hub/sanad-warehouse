@@ -1,5 +1,5 @@
 // مستودع سند: يشتغل بدون إنترنت بعد أول فتح
-const C = "sanad-v1";
+const C = "sanad-v2";
 const SHELL = ["./", "index.html", "app.js", "local.js", "catalog.json", "manifest.webmanifest", "img/logo-512.png", "img/icon-256.png", "img/qaf.webp", "img/kenzo.webp", "img/apple-touch-icon.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(C).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== C).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
